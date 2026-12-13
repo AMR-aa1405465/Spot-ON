@@ -109,11 +109,23 @@ fn main() -> eframe::Result {
     } else {
         options
     };
-    eframe::run_native(
+    #[cfg(target_os = "windows")]
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        ..options
+    };
+    let result = eframe::run_native(
         "Spot ON",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc, screenshot)))),
-    )
+    );
+    #[cfg(target_os = "windows")]
+    if !capture {
+        if let Err(error) = &result {
+            platform::show_startup_error(error);
+        }
+    }
+    result
 }
 
 fn usage() -> ! {

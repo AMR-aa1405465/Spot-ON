@@ -16,6 +16,23 @@ use windows_sys::{
     },
 };
 
+pub fn show_startup_error(error: &eframe::Error) {
+    let mut message: Vec<u16> = format!(
+        "Spot ON could not open. Please share the details below if you need help.\n\n{error}"
+    )
+    .encode_utf16()
+    .collect();
+    message.push(0);
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            w!("Spot ON could not start"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn bounds(rect: RECT) -> Rect {
     Rect::new(
         f64::from(rect.left),
