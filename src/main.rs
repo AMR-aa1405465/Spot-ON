@@ -1,10 +1,16 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod model;
 pub(crate) use model::*;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+#[path = "windows.rs"]
+mod platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod platform {
     use super::*;
     #[derive(Clone)]
@@ -86,18 +92,23 @@ fn main() -> eframe::Result {
     } else {
         viewport
     };
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport,
         persist_window: false,
         ..Default::default()
     };
     #[cfg(target_os = "macos")]
-    if capture {
+    let options = if capture {
         use winit::platform::macos::EventLoopBuilderExtMacOS;
-        options.event_loop_builder = Some(Box::new(|builder| {
-            builder.with_activate_ignoring_other_apps(false);
-        }));
-    }
+        eframe::NativeOptions {
+            event_loop_builder: Some(Box::new(|builder| {
+                builder.with_activate_ignoring_other_apps(false);
+            })),
+            ..options
+        }
+    } else {
+        options
+    };
     eframe::run_native(
         "Spot ON",
         options,
@@ -391,36 +402,12 @@ impl App {
                         "Spotlight width",
                         &mut self.settings.size,
                         120..=900,
-                        " pt",
+                        if cfg!(windows) { " px" } else { " pt" },
                     );
                 }
                 Mode::Window => {
                     ui.add_space(7.0);
-                    let selected = self
-                        .windows
-                        .iter()
-                        .find(|window| Some(window.id) == self.pinned);
-                    let label =
-                        selected.map_or("Choose a visible window", |window| window.label.as_str());
-                    egui::ComboBox::from_id_salt("window")
-                        .width(ui.available_width() - 12.0)
-                        .selected_text(label)
-                        .truncate()
-                        .show_ui(ui, |ui| {
-                            if self.windows.is_empty() {
-                                ui.label("Open another app window to pin it.");
-                            }
-                            for window in &self.windows {
-                                ui.selectable_value(
-                                    &mut self.pinned,
-                                    Some(window.id),
-                                    &window.label,
-                                );
-                            }
-                        });
-                    if self.pinned.is_some() && selected.is_none() {
-                        muted(ui, "Pinned window is currently hidden or closed.");
-                    }
+                    window_dropdown(ui, &self.windows, &mut self.pinned);
                 }
                 Mode::Region => {
                     ui.add_space(7.0);
@@ -429,9 +416,10 @@ impl App {
                             muted(
                                 ui,
                                 format!(
-                                    "Pinned {} × {} pt",
+                                    "Pinned {} × {} {}",
                                     region.width().round(),
-                                    region.height().round()
+                                    region.height().round(),
+                                    if cfg!(windows) { "px" } else { "pt" }
                                 ),
                             );
                             if ui.small_button("Clear").clicked() {
@@ -443,7 +431,8 @@ impl App {
                             ui,
                             format!(
                                 "Hold {} + {} and move the mouse.",
-                                KEYS[self.settings.keys[0]].0, KEYS[self.settings.keys[1]].0
+                                key_label(self.settings.keys[0]),
+                                key_label(self.settings.keys[1])
                             ),
                         );
                     }
@@ -506,9 +495,9 @@ impl App {
                 });
             });
             ui.horizontal(|ui| {
-                keycap(ui, KEYS[self.settings.keys[0]].0);
+                keycap(ui, key_label(self.settings.keys[0]));
                 muted(ui, "+");
-                keycap(ui, KEYS[self.settings.keys[1]].0);
+                keycap(ui, key_label(self.settings.keys[1]));
             });
             muted(
                 ui,
@@ -518,11 +507,15 @@ impl App {
                 for index in 0..2 {
                     egui::ComboBox::from_id_salt(("key", index))
                         .width(104.0)
-                        .selected_text(KEYS[self.settings.keys[index]].0)
+                        .selected_text(key_label(self.settings.keys[index]))
                         .show_ui(ui, |ui| {
-                            for (key, (name, _)) in KEYS.iter().enumerate() {
+                            for key in 0..KEYS.len() {
                                 if key != self.settings.keys[1 - index] {
-                                    ui.selectable_value(&mut self.settings.keys[index], key, *name);
+                                    ui.selectable_value(
+                                        &mut self.settings.keys[index],
+                                        key,
+                                        key_label(key),
+                                    );
                                 }
                             }
                         });
@@ -691,7 +684,13 @@ impl eframe::App for App {
                                         .stroke(Stroke::new(2.0_f32, INK))
                                         .corner_radius(0)
                                         .min_size(vec2(152.0, 42.0));
-                                if ui.add_enabled(cfg!(target_os = "macos"), button).clicked() {
+                                if ui
+                                    .add_enabled(
+                                        cfg!(any(target_os = "macos", target_os = "windows")),
+                                        button,
+                                    )
+                                    .clicked()
+                                {
                                     if self.enabled {
                                         self.pause();
                                     } else {
@@ -705,8 +704,8 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if !cfg!(target_os = "macos") {
-                            ui.label("Desktop spotlight is available on macOS.");
+                        if !cfg!(any(target_os = "macos", target_os = "windows")) {
+                            ui.label("Desktop spotlight is available on macOS and Windows.");
                         }
                         ui.spacing_mut().item_spacing.x = 15.0;
                         ui.columns(2, |columns| {
@@ -749,6 +748,14 @@ impl eframe::App for App {
         } else {
             self.tick(ctx);
         }
+    }
+}
+
+fn key_label(index: usize) -> &'static str {
+    match (cfg!(windows), KEYS[index].0) {
+        (true, "Option") => "Alt",
+        (true, "Command") => "Windows",
+        (_, name) => name,
     }
 }
 
@@ -801,6 +808,67 @@ fn slider<T: egui::emath::Numeric>(
 ) {
     ui.label(RichText::new(name).size(13.0));
     ui.add(egui::Slider::new(value, range).suffix(unit));
+}
+
+fn window_dropdown(ui: &mut Ui, windows: &[platform::WindowInfo], pinned: &mut Option<u32>) {
+    let current = windows.iter().find(|window| Some(window.id) == *pinned);
+    let missing = pinned.is_some() && current.is_none();
+    let label = current.map_or("Choose a visible window", |window| window.label.as_str());
+    let width = ui.available_width();
+    ui.scope(|ui| {
+        let style = ui.style_mut();
+        style.visuals.window_fill = WHITE;
+        style.visuals.window_stroke = Stroke::new(2.0_f32, INK);
+        style.visuals.popup_shadow = hard_shadow();
+        style.visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+        style.spacing.interact_size.y = 34.0;
+        style.spacing.button_padding = vec2(9.0, 5.0);
+        for (style, fill) in [
+            (&mut style.visuals.widgets.inactive, LILAC),
+            (&mut style.visuals.widgets.hovered, ACCENT),
+            (&mut style.visuals.widgets.active, CORAL),
+            (&mut style.visuals.widgets.open, CORAL),
+        ] {
+            style.bg_fill = fill;
+            style.weak_bg_fill = fill;
+            style.bg_stroke = Stroke::new(2.0_f32, INK);
+            style.fg_stroke = Stroke::new(2.0_f32, INK);
+        }
+        egui::ComboBox::from_id_salt("window")
+            .width(width)
+            .selected_text(RichText::new(label).strong().size(14.0))
+            .truncate()
+            .show_ui(ui, |ui| {
+                ui.set_width(width - 16.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if windows.is_empty() {
+                    muted(ui, "Open another app window to pin it.");
+                }
+                for window in windows {
+                    let selected = Some(window.id) == *pinned;
+                    let button = egui::Button::new(RichText::new(&window.label).strong())
+                        .truncate()
+                        .fill(if selected { ACCENT } else { WHITE })
+                        .stroke(Stroke::new(1.0_f32, INK))
+                        .min_size(vec2(ui.available_width(), 32.0));
+                    let response = ui.add(button).on_hover_text(&window.label);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            selected,
+                            &window.label,
+                        )
+                    });
+                    if response.clicked() {
+                        *pinned = Some(window.id);
+                    }
+                }
+            });
+    });
+    if missing {
+        muted(ui, "Pinned window is currently hidden or closed.");
+    }
 }
 
 fn choice(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
