@@ -800,7 +800,16 @@ impl eframe::App for App {
                         });
                     });
                 ui.add_space(18.0);
+                ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                    bar_width: 12.0,
+                    handle_min_length: 30.0,
+                    bar_inner_margin: 10.0,
+                    foreground_color: true,
+                    ..egui::style::ScrollStyle::solid()
+                };
                 egui::ScrollArea::vertical()
+                    .id_salt("settings-scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if !cfg!(any(target_os = "macos", target_os = "windows")) {

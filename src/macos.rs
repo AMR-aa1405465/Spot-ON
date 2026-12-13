@@ -55,20 +55,57 @@ const CLICK_EVENTS: [CGEventType; 3] = [
     CGEventType::OtherMouseDown,
 ];
 
-fn mouse_down_counts() -> [u32; 3] {
-    CLICK_EVENTS.map(|event| unsafe { CGEventSourceCounterForEventType(0, event as u32) })
+#[derive(PartialEq, Eq)]
+struct MouseState {
+    counts: [[u32; 3]; 2],
+    buttons: usize,
+}
+
+impl MouseState {
+    fn read() -> Self {
+        Self {
+            // Compare both the session and the hardware event sources.
+            counts: [0, 1].map(|source| {
+                CLICK_EVENTS
+                    .map(|event| unsafe { CGEventSourceCounterForEventType(source, event as u32) })
+            }),
+            buttons: NSEvent::pressedMouseButtons(),
+        }
+    }
+
+    fn new_press_since(&self, previous: &Self) -> bool {
+        self.counts != previous.counts || self.buttons & !previous.buttons != 0
+    }
+}
+
+struct MousePress {
+    point: Point,
+    on_controls: bool,
+}
+
+fn should_pause_for_click(
+    hole: Rect,
+    presses: &[MousePress],
+    fallback: impl FnOnce() -> Option<MousePress>,
+) -> bool {
+    let outside = |press: &MousePress| !press.on_controls && !hole.contains(press.point);
+    if presses.is_empty() {
+        fallback().as_ref().is_some_and(outside)
+    } else {
+        presses.iter().any(outside)
+    }
 }
 
 pub struct ClickMonitor {
     listener: Option<(CGEventTap<'static>, CFRunLoopSource)>,
-    points: Rc<RefCell<Vec<Point>>>,
-    counts: [u32; 3],
+    presses: Rc<RefCell<Vec<MousePress>>>,
+    mouse_state: MouseState,
 }
 
 impl ClickMonitor {
     pub fn new() -> Self {
-        let points = Rc::new(RefCell::new(Vec::new()));
-        let received = points.clone();
+        let presses = Rc::new(RefCell::new(Vec::new()));
+        let received = presses.clone();
         let listener = CGEventTap::new(
             CGEventTapLocation::Session,
             CGEventTapPlacement::TailAppendEventTap,
@@ -87,9 +124,10 @@ impl ClickMonitor {
                             x: location.x,
                             y: top - location.y,
                         };
-                        if !hits_spot_on_controls(point) {
-                            received.borrow_mut().push(point);
-                        }
+                        received.borrow_mut().push(MousePress {
+                            point,
+                            on_controls: hits_spot_on_controls(point),
+                        });
                     }
                 }
                 None
@@ -105,29 +143,31 @@ impl ClickMonitor {
         });
         Self {
             listener,
-            points,
-            counts: mouse_down_counts(),
+            presses,
+            mouse_state: MouseState::read(),
         }
     }
 
     pub fn outside_press(&mut self, hole: Rect, cursor: Point) -> bool {
-        let points = self
-            .points
-            .borrow_mut()
-            .drain(..)
-            .any(|point| !hole.contains(point));
-        let counts = mouse_down_counts();
-        let changed = std::mem::replace(&mut self.counts, counts) != counts;
-        points
-            || (self.listener.is_none()
-                && changed
-                && !hole.contains(cursor)
-                && !hits_spot_on_controls(cursor))
+        let mut presses = self.presses.borrow_mut();
+        let current = MouseState::read();
+        let new_press = current.new_press_since(&self.mouse_state);
+        self.mouse_state = current;
+        // A tap can be installed but stop receiving events. Keep the polling
+        // fallback available while preferring exact positions when delivered.
+        let outside = should_pause_for_click(hole, &presses, || {
+            new_press.then(|| MousePress {
+                point: cursor,
+                on_controls: hits_spot_on_controls(cursor),
+            })
+        });
+        presses.clear();
+        outside
     }
 
     pub fn discard(&mut self) {
-        self.points.borrow_mut().clear();
-        self.counts = mouse_down_counts();
+        self.presses.borrow_mut().clear();
+        self.mouse_state = MouseState::read();
     }
 }
 
@@ -492,6 +532,34 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missed_tap_events_can_pause_without_overriding_exact_clicks() {
+        let hole = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let outside = || {
+            Some(MousePress {
+                point: Point { x: 110.0, y: 40.0 },
+                on_controls: false,
+            })
+        };
+        assert!(should_pause_for_click(hole, &[], outside));
+        assert!(!should_pause_for_click(
+            hole,
+            &[MousePress {
+                point: Point { x: 50.0, y: 40.0 },
+                on_controls: false,
+            }],
+            outside
+        ));
+        assert!(!should_pause_for_click(
+            hole,
+            &[MousePress {
+                point: Point { x: 110.0, y: 40.0 },
+                on_controls: true,
+            }],
+            outside
+        ));
+    }
 
     #[test]
     fn pinned_region_mask_has_a_clear_cutout_and_no_horizontal_seams() {
