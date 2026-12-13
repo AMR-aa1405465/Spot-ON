@@ -25,6 +25,22 @@ impl Effect {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorShape {
+    #[default]
+    Rectangle,
+    Square,
+}
+
+impl CursorShape {
+    pub fn aspect_ratio(self) -> f32 {
+        match self {
+            Self::Rectangle => 0.62,
+            Self::Square => 1.0,
+        }
+    }
+}
+
 pub const KEYS: [(&str, &[u16]); 7] = [
     ("Control", &[59, 62]),
     ("Option", &[58, 61]),
@@ -42,6 +58,7 @@ pub struct Settings {
     pub dim: u8,
     pub blur: u8,
     pub size: u16,
+    pub cursor_shape: CursorShape,
     pub keys: [usize; 2],
     pub escape_ms: u16,
     pub double_escape: bool,
@@ -56,6 +73,7 @@ impl Default for Settings {
             dim: 74,
             blur: 82,
             size: 360,
+            cursor_shape: CursorShape::default(),
             keys: [0, 1],
             escape_ms: 220,
             double_escape: true,
@@ -103,8 +121,8 @@ impl Rect {
         Self::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
     }
 
-    pub fn cursor(center: Point, width: f64) -> Self {
-        let height = width * 0.62;
+    pub fn cursor(center: Point, width: f64, shape: CursorShape) -> Self {
+        let height = width * f64::from(shape.aspect_ratio());
         Self::new(
             center.x - width / 2.0,
             center.y - height / 2.0,
@@ -256,15 +274,31 @@ mod tests {
     }
 
     #[test]
+    fn follow_cursor_uses_the_selected_shape_and_stays_centered() {
+        let center = Point {
+            x: 300.0,
+            y: -200.0,
+        };
+        let square = Rect::cursor(center, 100.0, CursorShape::Square);
+        let rectangle = Rect::cursor(center, 100.0, CursorShape::Rectangle);
+        assert_eq!(square, Rect::new(250.0, -250.0, 350.0, -150.0));
+        assert_eq!(rectangle.width(), 100.0);
+        assert!((rectangle.height() - 62.0).abs() < 0.001);
+        assert_eq!(rectangle.top + rectangle.bottom, 2.0 * center.y);
+    }
+
+    #[test]
     fn custom_keys_and_last_pinned_region_round_trip() {
         let settings = Settings {
             keys: [2, 6],
+            cursor_shape: CursorShape::Square,
             last_region: Some(Rect::new(-450.0, 80.0, -120.0, 540.0)),
             ..Settings::default()
         };
         let saved = ron::to_string(&settings).unwrap();
         let restored: Settings = ron::from_str(&saved).unwrap();
         assert_eq!(restored.keys, settings.keys);
+        assert_eq!(restored.cursor_shape, CursorShape::Square);
         assert_eq!(restored.last_region, settings.last_region);
     }
 

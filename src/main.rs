@@ -315,7 +315,11 @@ impl App {
     fn active_hole(&self, cursor: Point) -> Option<Rect> {
         self.enabled
             .then(|| match self.mode {
-                Mode::Cursor => Some(Rect::cursor(cursor, f64::from(self.settings.size))),
+                Mode::Cursor => Some(Rect::cursor(
+                    cursor,
+                    f64::from(self.settings.size),
+                    self.settings.cursor_shape,
+                )),
                 Mode::Window => self.pinned_bounds(Instant::now()),
                 Mode::Region => self.region,
             })
@@ -446,6 +450,16 @@ impl App {
             match self.mode {
                 Mode::Cursor => {
                     ui.add_space(7.0);
+                    ui.horizontal(|ui| {
+                        for (shape, label) in [
+                            (CursorShape::Rectangle, "Rectangle"),
+                            (CursorShape::Square, "Square"),
+                        ] {
+                            if choice(ui, label, self.settings.cursor_shape == shape).clicked() {
+                                self.settings.cursor_shape = shape;
+                            }
+                        }
+                    });
                     slider(
                         ui,
                         "Spotlight width",
@@ -633,12 +647,21 @@ impl App {
         let painter = ui.painter_at(canvas);
         let sample = canvas.shrink(14.0);
         let max_width = sample.width() * 0.80;
-        let width = match self.mode {
-            Mode::Cursor => (f32::from(self.settings.size) * 0.27).clamp(44.0, max_width),
-            Mode::Window => max_width,
-            Mode::Region => max_width * 0.72,
+        let (width, height) = match self.mode {
+            Mode::Cursor => {
+                let aspect = self.settings.cursor_shape.aspect_ratio();
+                let width = (f32::from(self.settings.size) * 0.27)
+                    .max(44.0)
+                    .min(max_width)
+                    .min(85.0 / aspect);
+                (width, width * aspect)
+            }
+            Mode::Window => (max_width, (max_width * 0.66).min(85.0)),
+            Mode::Region => {
+                let width = max_width * 0.72;
+                (width, (width * 0.66).min(85.0))
+            }
         };
-        let height = (width * 0.66).min(85.0);
         if self.mode == Mode::Cursor {
             self.preview_pointer = response.hover_pos().map(|point| {
                 pos2(
