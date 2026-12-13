@@ -34,7 +34,7 @@ mod platform {
         }
         pub fn discard(&mut self) {}
     }
-    pub fn windows() -> Vec<WindowInfo> {
+    pub fn windows(_: Option<u32>) -> Vec<WindowInfo> {
         Vec::new()
     }
     pub fn mouse() -> Point {
@@ -181,6 +181,7 @@ struct App {
     mode: Mode,
     region: Option<Rect>,
     pinned: Option<u32>,
+    last_window_bounds: Option<(u32, Rect, Instant)>,
     windows: Vec<platform::WindowInfo>,
     next_window_scan: Instant,
     next_permission_scan: Instant,
@@ -242,6 +243,7 @@ impl App {
             mode: Mode::Cursor,
             region: None,
             pinned: None,
+            last_window_bounds: None,
             windows: Vec::new(),
             next_window_scan: now,
             next_permission_scan: now,
@@ -262,6 +264,37 @@ impl App {
         self.next_window_scan = Instant::now();
     }
 
+    fn enable(&mut self) {
+        self.enabled = true;
+        self.next_window_scan = Instant::now();
+        self.escape.reset(platform::key_down(53));
+        if let Some(monitor) = &mut self.click_monitor {
+            monitor.discard();
+        }
+    }
+
+    fn save_region(&mut self, region: Rect) {
+        self.settings.last_region = Some(region);
+        self.region = Some(region);
+        self.set_mode(Mode::Region);
+        self.enable();
+    }
+
+    fn pinned_bounds(&self, now: Instant) -> Option<Rect> {
+        self.windows
+            .iter()
+            .find(|window| Some(window.id) == self.pinned)
+            .map(|window| window.bounds)
+            .or_else(|| {
+                self.last_window_bounds
+                    .filter(|(id, _, seen)| {
+                        Some(*id) == self.pinned
+                            && now.saturating_duration_since(*seen) < Duration::from_millis(350)
+                    })
+                    .map(|(_, bounds, _)| bounds)
+            })
+    }
+
     fn pause(&mut self) {
         self.enabled = false;
         self.selection.cancel();
@@ -271,11 +304,7 @@ impl App {
         self.enabled
             .then(|| match self.mode {
                 Mode::Cursor => Some(Rect::cursor(cursor, f64::from(self.settings.size))),
-                Mode::Window => self
-                    .windows
-                    .iter()
-                    .find(|window| Some(window.id) == self.pinned)
-                    .map(|window| window.bounds),
+                Mode::Window => self.pinned_bounds(Instant::now()),
                 Mode::Region => self.region,
             })
             .flatten()
@@ -288,8 +317,18 @@ impl App {
             self.next_permission_scan = now + Duration::from_secs(2);
         }
         if self.mode == Mode::Window && now >= self.next_window_scan {
-            self.windows = platform::windows();
-            self.next_window_scan = now + Duration::from_millis(150);
+            self.windows = platform::windows(self.pinned);
+            if self.enabled && self.pinned.is_none() {
+                self.pinned = self.windows.first().map(|window| window.id);
+            }
+            if let Some(window) = self
+                .windows
+                .iter()
+                .find(|window| Some(window.id) == self.pinned)
+            {
+                self.last_window_bounds = Some((window.id, window.bounds, now));
+            }
+            self.next_window_scan = now + Duration::from_millis(65);
         }
         let cursor = platform::mouse();
         let escape_down =
@@ -331,9 +370,7 @@ impl App {
         if double_escape || outside_click {
             self.pause();
         } else if let Some(region) = selected {
-            self.region = Some(region);
-            self.set_mode(Mode::Region);
-            self.enabled = true;
+            self.save_region(region);
         }
         let preview = self.selection.preview(cursor);
         let hole = preview.or_else(|| self.active_hole(cursor));
@@ -503,6 +540,26 @@ impl App {
                 ui,
                 "Hold both keys at the first corner, move to the opposite corner, then release.",
             );
+            #[cfg(target_os = "macos")]
+            {
+                let saved = self
+                    .settings
+                    .last_region
+                    .filter(|region| region.measurable());
+                let available = saved.filter(|region| platform::region_visible(*region));
+                let restore = egui::Button::new(RichText::new("Restore last region").strong())
+                    .fill(LILAC)
+                    .stroke(Stroke::new(1.5_f32, INK))
+                    .corner_radius(0);
+                if ui.add_enabled(available.is_some(), restore).clicked() {
+                    if let Some(region) = available {
+                        self.save_region(region);
+                    }
+                }
+                if saved.is_some() && available.is_none() {
+                    muted(ui, "The saved region is outside the connected displays.");
+                }
+            }
             if self.shortcut_panel {
                 for index in 0..2 {
                     egui::ComboBox::from_id_salt(("key", index))
@@ -547,7 +604,14 @@ impl App {
                 &mut self.settings.outside_click,
                 "Click outside the spotlight",
             );
-            muted(ui, "Outside clicks apply to pinned windows and regions.");
+            muted(
+                ui,
+                if cfg!(target_os = "macos") {
+                    "Outside clicks pause pinned targets. Spot ON controls stay usable."
+                } else {
+                    "Outside clicks apply to pinned windows and regions."
+                },
+            );
         });
     }
 
@@ -694,7 +758,7 @@ impl eframe::App for App {
                                     if self.enabled {
                                         self.pause();
                                     } else {
-                                        self.enabled = true;
+                                        self.enable();
                                     }
                                 }
                             });
@@ -716,12 +780,13 @@ impl eframe::App for App {
                         let message = if !self.enabled {
                             "Spotlight paused"
                         } else if self.mode == Mode::Window
-                            && !self
-                                .windows
-                                .iter()
-                                .any(|window| Some(window.id) == self.pinned)
+                            && self.pinned_bounds(Instant::now()).is_none()
                         {
-                            "Choose a visible window to begin"
+                            if self.pinned.is_some() {
+                                "Waiting for the pinned window to return"
+                            } else {
+                                "Open a visible window to begin"
+                            }
                         } else if self.mode == Mode::Region && self.region.is_none() {
                             "Use Quick select to draw a region"
                         } else {

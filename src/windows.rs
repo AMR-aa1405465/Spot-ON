@@ -171,7 +171,7 @@ pub struct WindowInfo {
     pub bounds: Rect,
 }
 
-pub fn windows() -> Vec<WindowInfo> {
+pub fn windows(_: Option<u32>) -> Vec<WindowInfo> {
     let mut windows = Vec::new();
     unsafe {
         EnumWindows(

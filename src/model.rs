@@ -46,6 +46,7 @@ pub struct Settings {
     pub escape_ms: u16,
     pub double_escape: bool,
     pub outside_click: bool,
+    pub last_region: Option<Rect>,
 }
 
 impl Default for Settings {
@@ -59,6 +60,7 @@ impl Default for Settings {
             escape_ms: 220,
             double_escape: true,
             outside_click: false,
+            last_region: None,
         }
     }
 }
@@ -79,7 +81,7 @@ pub struct Point {
     pub y: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub left: f64,
     pub bottom: f64,
@@ -251,6 +253,19 @@ mod tests {
         assert_eq!(settings.escape_ms, 200);
         assert!(settings.double_escape);
         assert!(!settings.outside_click);
+    }
+
+    #[test]
+    fn custom_keys_and_last_pinned_region_round_trip() {
+        let settings = Settings {
+            keys: [2, 6],
+            last_region: Some(Rect::new(-450.0, 80.0, -120.0, 540.0)),
+            ..Settings::default()
+        };
+        let saved = ron::to_string(&settings).unwrap();
+        let restored: Settings = ron::from_str(&saved).unwrap();
+        assert_eq!(restored.keys, settings.keys);
+        assert_eq!(restored.last_region, settings.last_region);
     }
 
     #[test]

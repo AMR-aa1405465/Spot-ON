@@ -20,9 +20,10 @@ use foreign_types::ForeignType;
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSImage, NSImageScaling, NSImageView, NSScreen, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSImage, NSImageScaling, NSImageView,
+    NSScreen, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+    NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use std::{cell::RefCell, rc::Rc};
@@ -82,10 +83,13 @@ impl ClickMonitor {
                 ) {
                     if let Some(top) = primary_top() {
                         let location = event.location();
-                        received.borrow_mut().push(Point {
+                        let point = Point {
                             x: location.x,
                             y: top - location.y,
-                        });
+                        };
+                        if !hits_spot_on_controls(point) {
+                            received.borrow_mut().push(point);
+                        }
                     }
                 }
                 None
@@ -114,7 +118,11 @@ impl ClickMonitor {
             .any(|point| !hole.contains(point));
         let counts = mouse_down_counts();
         let changed = std::mem::replace(&mut self.counts, counts) != counts;
-        points || (self.listener.is_none() && changed && !hole.contains(cursor))
+        points
+            || (self.listener.is_none()
+                && changed
+                && !hole.contains(cursor)
+                && !hits_spot_on_controls(cursor))
     }
 
     pub fn discard(&mut self) {
@@ -131,6 +139,31 @@ impl Drop for ClickMonitor {
     }
 }
 
+fn hits_spot_on_controls(point: Point) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    // AppKit's mouse-down hit test skips our click-through overlay windows.
+    let hit = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(
+        NSPoint::new(point.x, point.y),
+        0,
+        mtm,
+    );
+    hit > 0
+        && NSApplication::sharedApplication(mtm)
+            .windows()
+            .iter()
+            .any(|window| window.windowNumber() == hit && !window.ignoresMouseEvents())
+}
+
+pub fn region_visible(region: Rect) -> bool {
+    MainThreadMarker::new().is_some_and(|mtm| {
+        NSScreen::screens(mtm)
+            .iter()
+            .any(|screen| ns_rect(screen.frame()).intersection(region).is_some())
+    })
+}
+
 fn primary_top() -> Option<f64> {
     let mtm = MainThreadMarker::new()?;
     Some(ns_rect(NSScreen::screens(mtm).firstObject()?.frame()).top)
@@ -144,10 +177,26 @@ pub fn request_input_permission() {
     unsafe { CGRequestListenEventAccess() };
 }
 
+const SETTINGS_KEY: &str = "ADHDExpertSettings";
+
+fn preferences() -> Retained<NSUserDefaults> {
+    // The same preferences domain is used by the installed app and the standalone build.
+    NSUserDefaults::initWithSuiteName(
+        NSUserDefaults::alloc(),
+        Some(&NSString::from_str("com.spoton.desktop.preferences")),
+    )
+    .unwrap_or_else(NSUserDefaults::standardUserDefaults)
+}
+
 pub fn load_settings() -> Settings {
-    NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str("ADHDExpertSettings"))
-        .and_then(|text| ron::from_str(&text.to_string()).ok())
+    let key = NSString::from_str(SETTINGS_KEY);
+    let read = |defaults: &NSUserDefaults| {
+        defaults
+            .stringForKey(&key)
+            .and_then(|text| ron::from_str(&text.to_string()).ok())
+    };
+    read(&preferences())
+        .or_else(|| read(&NSUserDefaults::standardUserDefaults()))
         .unwrap_or_default()
 }
 
@@ -156,8 +205,7 @@ pub fn save_settings(settings: &Settings) {
         let value = NSString::from_str(&text);
         // NSString is a valid property-list object.
         unsafe {
-            NSUserDefaults::standardUserDefaults()
-                .setObject_forKey(Some(&value), &NSString::from_str("ADHDExpertSettings"));
+            preferences().setObject_forKey(Some(&value), &NSString::from_str(SETTINGS_KEY));
         }
     }
 }
@@ -169,7 +217,7 @@ pub struct WindowInfo {
     pub bounds: Rect,
 }
 
-pub fn windows() -> Vec<WindowInfo> {
+pub fn windows(pinned: Option<u32>) -> Vec<WindowInfo> {
     let Some(list) = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         0,
@@ -192,7 +240,10 @@ pub fn windows() -> Vec<WindowInfo> {
             };
             let number = |name: &str| field(name)?.downcast::<CFNumber>()?.to_i64();
             let string = |name: &str| Some(field(name)?.downcast::<CFString>()?.to_string());
-            if number("kCGWindowLayer")? != 0 || number("kCGWindowOwnerPID")? == pid {
+            let id = number("kCGWindowNumber")? as u32;
+            if (number("kCGWindowLayer")? != 0 && Some(id) != pinned)
+                || number("kCGWindowOwnerPID")? == pid
+            {
                 return None;
             }
             let dict = field("kCGWindowBounds")?.downcast::<CFDictionary>()?;
@@ -210,7 +261,6 @@ pub fn windows() -> Vec<WindowInfo> {
             }
             let x = coordinate("X")?;
             let top = primary_top - coordinate("Y")?;
-            let id = number("kCGWindowNumber")? as u32;
             let owner = string("kCGWindowOwnerName").unwrap_or_else(|| "Window".into());
             let label = match string("kCGWindowName").filter(|name| !name.is_empty()) {
                 Some(name) => format!("{owner} · {name}"),
