@@ -15,3 +15,13 @@ On macOS, unzip the download to get `Spot ON.app`. On Windows, open the download
 ## Use Spot ON
 
 Choose **Follow cursor**, **Pin a window**, or **Pin a region**, then turn on the spotlight. **Quick select** shows the keys for drawing a region. **Pause controls** lets you choose how to dismiss the spotlight.
+
+## Screenshots
+
+**Follow cursor** with a rectangular spotlight and dimmed surroundings.
+
+![Spot ON showing the rectangular cursor spotlight and dim controls](docs/screenshots/follow-cursor.png)
+
+**Pin a region** with blurred surroundings.
+
+![Spot ON showing a pinned region and the blur visibility control](docs/screenshots/pinned-region.png)
