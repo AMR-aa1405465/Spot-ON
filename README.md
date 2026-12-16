@@ -1,5 +1,9 @@
-# Spot ON
+# Why I built this
 
+When you have multiple monitors or many tabs open, the cognitive load can get too high and hurt focus. 
+To cut through the noise, at least for a while, I needed an app to help me crop part of the screen, an entire window, or show only what is around my cursor.
+
+# Spot ON
 Spot ON dims or blurs the rest of your screen so you can focus on your cursor, a window, or a selected region.
 
 ## Download
