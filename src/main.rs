@@ -186,7 +186,61 @@ impl Capture {
     }
 }
 
+fn shortcut_down(keys: [usize; 2]) -> bool {
+    keys.iter()
+        .all(|&index| KEYS[index].1.iter().any(|&key| platform::key_down(key)))
+}
+
+// Watch only the configured shortcut without waking the renderer every frame.
+// Dropping the app disconnects the channel and ends the worker.
+fn shortcut_watcher(
+    ctx: egui::Context,
+    mut keys: [usize; 2],
+    check: fn([usize; 2]) -> bool,
+) -> std::sync::mpsc::Sender<[usize; 2]> {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut held = false;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(updated) => keys = updated,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let down = check(keys);
+            if down != held {
+                held = down;
+                ctx.request_repaint();
+            }
+        }
+    });
+    tx
+}
+
+#[test]
+fn idle_watcher_wakes_only_on_shortcut_transitions() {
+    let ctx = egui::Context::default();
+    let (wake, events) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = wake.send(());
+    });
+    let keys = shortcut_watcher(ctx.clone(), [0, 1], |pair| pair == [2, 3]);
+    let quiet = Duration::from_millis(100);
+    assert!(events.recv_timeout(quiet).is_err());
+    keys.send([2, 3]).unwrap();
+    events.recv_timeout(Duration::from_secs(1)).unwrap();
+    for _ in 0..4 {
+        let _ = ctx.run(Default::default(), |_| {});
+    }
+    while events.try_recv().is_ok() {}
+    assert!(events.recv_timeout(quiet).is_err());
+    keys.send([0, 1]).unwrap();
+    events.recv_timeout(Duration::from_secs(1)).unwrap();
+}
+
 struct App {
+    watcher: Option<std::sync::mpsc::Sender<[usize; 2]>>,
     settings: Settings,
     saved_settings: Settings,
     enabled: bool,
@@ -250,6 +304,9 @@ impl App {
         let now = Instant::now();
         Self {
             settings,
+            watcher: screenshot
+                .is_none()
+                .then(|| shortcut_watcher(cc.egui_ctx.clone(), settings.keys, shortcut_down)),
             saved_settings: settings,
             enabled: false,
             mode: Mode::Cursor,
@@ -332,7 +389,9 @@ impl App {
             self.has_input_permission = platform::input_permission();
             self.next_permission_scan = now + Duration::from_secs(2);
         }
-        if self.mode == Mode::Window && now >= self.next_window_scan {
+        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(false));
+        let browsing = self.mode == Mode::Window && focused;
+        if self.mode == Mode::Window && (self.enabled || focused) && now >= self.next_window_scan {
             self.windows = platform::windows(self.pinned);
             if self.enabled && self.pinned.is_none() {
                 self.pinned = self.windows.first().map(|window| window.id);
@@ -344,7 +403,8 @@ impl App {
             {
                 self.last_window_bounds = Some((window.id, window.bounds, now));
             }
-            self.next_window_scan = now + Duration::from_millis(65);
+            self.next_window_scan =
+                now + Duration::from_millis(if self.enabled { 65 } else { 750 });
         }
         let cursor = platform::mouse();
         let escape_down =
@@ -377,11 +437,7 @@ impl App {
             self.click_monitor = None;
             false
         };
-        let chord = self
-            .settings
-            .keys
-            .iter()
-            .all(|&index| KEYS[index].1.iter().any(|&key| platform::key_down(key)));
+        let chord = shortcut_down(self.settings.keys);
         let selected = self.selection.update(chord, cursor);
         if double_escape || outside_click {
             self.pause();
@@ -401,7 +457,6 @@ impl App {
             self.settings.strength()
         };
         self.desktop.apply(hole, effect, strength);
-        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(false));
         let raised = focused && hole.is_some();
         if raised != self.raised {
             self.raised = raised;
@@ -412,14 +467,27 @@ impl App {
             }));
         }
         if self.settings != self.saved_settings {
+            if self.settings.keys != self.saved_settings.keys {
+                if let Some(tx) = &self.watcher {
+                    let _ = tx.send(self.settings.keys);
+                }
+            }
             platform::save_settings(&self.settings);
             self.saved_settings = self.settings;
         }
-        ctx.request_repaint_after(Duration::from_millis(if hole.is_some() || chord {
-            8
-        } else {
-            16
-        }));
+        if self.enabled || chord {
+            ctx.request_repaint_after(Duration::from_millis(if hole.is_some() || chord {
+                8
+            } else {
+                16
+            }));
+        } else if self.watcher.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        } else if browsing {
+            ctx.request_repaint_after(self.next_window_scan.saturating_duration_since(now));
+        } else if focused && !self.has_input_permission {
+            ctx.request_repaint_after(self.next_permission_scan.saturating_duration_since(now));
+        }
     }
 
     fn settings_column(&mut self, ui: &mut Ui) {
